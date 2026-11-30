@@ -1,5 +1,7 @@
 """Constrained decoding: generate text that must follow fixed rules."""
 
+from typing import Callable
+
 import numpy as np
 
 from llm_sdk import Small_LLM_Model
@@ -7,6 +9,40 @@ from llm_sdk import Small_LLM_Model
 
 class DecodingError(Exception):
     """Raised when the constrained generation cannot finish."""
+
+
+def is_number_prefix(text: str) -> bool:
+    """Return True if text could still become a valid number."""
+    seen_dot = False
+    for i in range(len(text)):
+        char = text[i]
+        if char == "-":
+            if i != 0:
+                return False
+        elif char == ".":
+            if seen_dot:
+                return False
+            seen_dot = True
+        elif char.isdigit():
+            pass
+        else:
+            return False
+    return True
+
+
+def is_complete_number(text: str) -> bool:
+    """Return True if text is already a complete, valid number."""
+    if not is_number_prefix(text):
+        return False
+    has_digit = False
+    for char in text:
+        if char.isdigit():
+            has_digit = True
+    if not has_digit:
+        return False
+    if text.endswith("-") or text.endswith("."):
+        return False
+    return True
 
 
 def is_prefix_of_any_name(text: str, names: list[str]) -> bool:
@@ -17,14 +53,16 @@ def is_prefix_of_any_name(text: str, names: list[str]) -> bool:
     return False
 
 
-def allowed_name_tokens(
-    generated_text: str, names: list[str], id_to_text: dict[int, str]
+def allowed_tokens(
+    generated_text: str,
+    is_valid_prefix: Callable[[str], bool],
+    id_to_text: dict[int, str],
 ) -> list[int]:
-    """Return the token IDs that keep the text a prefix of some name."""
+    """Return the token IDs that keep the text valid for the given rule."""
     allowed = []
     for token_id in id_to_text:
         candidate = generated_text + id_to_text[token_id]
-        if is_prefix_of_any_name(candidate, names):
+        if is_valid_prefix(candidate):
             allowed.append(token_id)
     return allowed
 
@@ -54,7 +92,11 @@ def generate_function_name(
     for _ in range(max_steps):
         if generated_text in names:
             return generated_text
-        allowed = allowed_name_tokens(generated_text, names, id_to_text)
+        allowed = allowed_tokens(
+            generated_text,
+            lambda text: is_prefix_of_any_name(text, names),
+            id_to_text,
+        )
         if len(allowed) == 0:
             break
         logits = model.get_logits_from_input_ids(ids)
