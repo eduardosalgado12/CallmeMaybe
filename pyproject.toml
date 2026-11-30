@@ -25,7 +25,7 @@ members = [
 ]
 
 [tool.mypy]
-exclude = ["llm_sdk/", ".venv/"]
+exclude = ["llm_sdk/", ".venv/", "scratch/"]
 mypy_path = "llm_sdk"
 
 [dependency-groups]
