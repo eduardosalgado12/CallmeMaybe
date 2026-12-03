@@ -9,7 +9,7 @@ from llm_sdk import Small_LLM_Model
 from src.loader import InputError, load_functions, load_prompts
 from src.decoder import generate_function_name, DecodingError
 from src.prompt import build_function_prompt
-from src.vocabulary import load_id_to_text
+from src.vocabulary import load_id_to_text, find_token_id
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -49,6 +49,7 @@ def main() -> int:
     names = []
     for function in functions:
         names.append(function.name)
+    newline_id = find_token_id(id_to_text, "Ċ")
 
     start = time.perf_counter()
     for item in prompts:

@@ -107,3 +107,34 @@ def generate_function_name(
         return generated_text
     raise DecodingError(
          f"Could not generate a function name: {generated_text!r}")
+
+
+def generate_number(
+    model: Small_LLM_Model,
+    id_to_text: dict[int, str],
+    prompt: str,
+    newline_id: int,
+    max_steps: int = 20,
+) -> float:
+    """Let the model write a number, token by token.
+
+    Raises:
+        DecodingError: if no complete number is written in max_steps.
+    """
+    ids = model.encode(prompt).tolist()[0]
+    generated_text = ""
+    for _ in range(max_steps):
+        allowed = allowed_tokens(generated_text, is_number_prefix, id_to_text)
+        if is_complete_number(generated_text):
+            allowed.append(newline_id)
+        if len(allowed) == 0:
+            break
+        logits = model.get_logits_from_input_ids(ids)
+        chosen = pick_best_allowed(logits, allowed)
+        if chosen == newline_id:
+            return float(generated_text)
+        ids.append(chosen)
+        generated_text = generated_text + id_to_text[chosen]
+    if is_complete_number(generated_text):
+        return float(generated_text)
+    raise DecodingError(f"Could not generate a number: {generated_text!r}")
