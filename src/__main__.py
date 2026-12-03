@@ -7,9 +7,14 @@ import time
 from llm_sdk import Small_LLM_Model
 
 from src.loader import InputError, load_functions, load_prompts
-from src.decoder import generate_function_name, DecodingError
+from src.decoder import (
+    DecodingError,
+    generate_arguments,
+    generate_function_name,
+)
 from src.prompt import build_function_prompt
 from src.vocabulary import load_id_to_text, find_token_id
+from src.models import FunctionDefinition
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -32,6 +37,16 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def find_function(
+    functions: list[FunctionDefinition], name: str
+) -> FunctionDefinition:
+    """Return the function definition with the given name."""
+    for function in functions:
+        if function.name == name:
+            return function
+    raise DecodingError(f"Unknown function: {name}")
+
+
 def main() -> int:
     """Run the program and return the exit code."""
     args = parse_arguments()
@@ -45,18 +60,22 @@ def main() -> int:
     print("Loading the model...")
     model = Small_LLM_Model()
     id_to_text = load_id_to_text(model)
+    newline_id = find_token_id(id_to_text, "Ċ")
 
     names = []
     for function in functions:
         names.append(function.name)
-    newline_id = find_token_id(id_to_text, "Ċ")
 
     start = time.perf_counter()
     for item in prompts:
         prompt = build_function_prompt(functions, item.prompt)
         try:
             name = generate_function_name(model, id_to_text, prompt, names)
-            print(f"{item.prompt} -> {name}")
+            function = find_function(functions, name)
+            values = generate_arguments(
+                model, id_to_text, prompt, function, newline_id
+            )
+            print(f"{item.prompt} -> {name} {values}")
         except DecodingError as error:
             print(f"Error for {item.prompt!r}: {error}", file=sys.stderr)
     elapsed = time.perf_counter() - start

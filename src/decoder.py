@@ -3,8 +3,9 @@
 from typing import Callable
 
 import numpy as np
-
 from llm_sdk import Small_LLM_Model
+
+from src.models import FunctionDefinition
 
 
 class DecodingError(Exception):
@@ -138,3 +139,29 @@ def generate_number(
     if is_complete_number(generated_text):
         return float(generated_text)
     raise DecodingError(f"Could not generate a number: {generated_text!r}")
+
+
+def generate_arguments(
+    model: Small_LLM_Model,
+    id_to_text: dict[int, str],
+    prompt: str,
+    function: FunctionDefinition,
+    newline_id: int,
+) -> dict[str, float | str | bool]:
+    """Generate a value for each parameter of the chosen function.
+
+    Raises:
+        DecodingError: if a value cannot be generated.
+    """
+    values: dict[str, float | str | bool] = {}
+    prompt = prompt + function.name + "\n"
+    for param_name in function.parameters:
+        param_type = function.parameters[param_name].type
+        prompt = prompt + param_name + " = "
+        if param_type == "number":
+            value = generate_number(model, id_to_text, prompt, newline_id)
+        else:
+            raise DecodingError(f"Unsupported parameter type: {param_type}")
+        values[param_name] = value
+        prompt = prompt + str(value) + "\n"
+    return values
