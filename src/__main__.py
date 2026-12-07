@@ -3,6 +3,9 @@
 import argparse
 import sys
 import time
+import re
+import json
+from pathlib import Path
 
 from llm_sdk import Small_LLM_Model
 
@@ -14,7 +17,7 @@ from src.decoder import (
 )
 from src.prompt import build_function_prompt
 from src.vocabulary import load_id_to_text, find_token_id
-from src.models import FunctionDefinition
+from src.models import FunctionDefinition, FunctionCall
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -47,9 +50,18 @@ def find_function(
     raise DecodingError(f"Unknown function: {name}")
 
 
+def save_results(results: list[FunctionCall], path: str) -> None:
+    output_path = Path(path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = [result.model_dump() for result in results]
+    with open(output_path, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2, ensure_ascii=False)
+
+
 def main() -> int:
     """Run the program and return the exit code."""
     args = parse_arguments()
+    results: list[FunctionCall] = []
     try:
         functions = load_functions(args.functions_definition)
         prompts = load_prompts(args.input)
@@ -75,11 +87,27 @@ def main() -> int:
             values = generate_arguments(
                 model, id_to_text, prompt, function, newline_id
             )
+            if "regex" in values:
+                try:
+                    re.compile(str(values["regex"]))
+                except re.error as error:
+                    print(
+                        f"Error for {item.prompt!r}: invalid regex {values['regex']!r} ({error})",
+                        file=sys.stderr,
+                    )
+            results.append(
+                FunctionCall(prompt=item.prompt, name=name, parameters=values)
+            )
             print(f"{item.prompt} -> {name} {values}")
         except DecodingError as error:
             print(f"Error for {item.prompt!r}: {error}", file=sys.stderr)
     elapsed = time.perf_counter() - start
     print(f"Processed {len(prompts)} prompts in {elapsed:.1f} s")
+    try:
+        save_results(results, args.output)
+    except OSError as error:
+        print(f"Error writing output: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
