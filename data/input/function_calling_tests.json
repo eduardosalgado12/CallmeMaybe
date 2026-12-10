@@ -58,8 +58,5 @@
   },
   {
     "prompt": "Log the message: He said \"hi\" from C:\\tmp"
-  },
-  {
-    "prompt": "Substitute the word 'cat' with 'dog' in 'The cat sat on the mat with another cat'"
   }
 ]

@@ -1,47 +1,24 @@
 """Constrained decoding: generate text that must follow fixed rules."""
 
-from typing import Callable
+from typing import Any
 
-import numpy as np
 from llm_sdk import Small_LLM_Model
 
-from src.models import FunctionDefinition
-
-BOOLEAN_CHOICES = ("true", "false")
+from src.models import FunctionDefinition, ParameterSpec
+from src.rules import (
+    allowed_tokens,
+    is_complete_number,
+    is_number_prefix,
+    pick_best_allowed,
+    regex_token_lists,
+    is_prefix_of_any_name,
+    is_boolean_prefix
+)
+from src.vocabulary import find_token_id
 
 
 class DecodingError(Exception):
     """Raised when the constrained generation cannot finish."""
-
-
-def allowed_tokens(
-    generated_text: str,
-    is_valid_prefix: Callable[[str], bool],
-    id_to_text: dict[int, str],
-) -> list[int]:
-    """Return the token IDs that keep the text valid for the given rule."""
-    allowed = []
-    for token_id in id_to_text:
-        candidate = generated_text + id_to_text[token_id]
-        if is_valid_prefix(candidate):
-            allowed.append(token_id)
-    return allowed
-
-
-def is_prefix_of_any_name(text: str, names: list[str]) -> bool:
-    """Return True if some name starts with text."""
-    for name in names:
-        if name.startswith(text):
-            return True
-    return False
-
-
-def pick_best_allowed(logits: list[float], allowed: list[int]) -> int:
-    """Return the allowed token ID with the highest logit."""
-    scores = np.full(len(logits), -np.inf)
-    for token_id in allowed:
-        scores[token_id] = logits[token_id]
-    return int(np.argmax(scores))
 
 
 def generate_function_name(
@@ -78,157 +55,128 @@ def generate_function_name(
          f"Could not generate a function name: {generated_text!r}")
 
 
-def is_number_prefix(text: str) -> bool:
-    """Return True if text could still become a valid number."""
-    seen_dot = False
-    for i in range(len(text)):
-        char = text[i]
-        if char == "-":
-            if i != 0:
-                return False
-        elif char == ".":
-            if seen_dot:
-                return False
-            seen_dot = True
-        elif char.isdigit():
-            pass
-        else:
-            return False
-    return True
+class Generator:
+    """Generate argument values token by token, following fixed rules."""
 
+    def __init__(
+        self,
+        model: Small_LLM_Model,
+        id_to_text: dict[int, str],
+    ) -> None:
+        self.model = model
+        self.id_to_text = id_to_text
+        self.newline_id = find_token_id(id_to_text, "Ċ")
+        self.all_tokens = list(id_to_text.keys())
+        self.inside, self.outside = regex_token_lists(id_to_text)
 
-def is_complete_number(text: str) -> bool:
-    """Return True if text is already a complete, valid number."""
-    if not is_number_prefix(text):
-        return False
-    has_digit = False
-    for char in text:
-        if char.isdigit():
-            has_digit = True
-    if not has_digit:
-        return False
-    if text.endswith("-") or text.endswith("."):
-        return False
-    return True
-
-
-def generate_number(
-    model: Small_LLM_Model,
-    id_to_text: dict[int, str],
-    prompt: str,
-    newline_id: int,
-    max_steps: int = 20,
-) -> float:
-    """Let the model write a number, token by token.
-
-    Raises:
-        DecodingError: if no complete number is written in max_steps.
-    """
-    ids = model.encode(prompt).tolist()[0]
-    generated_text = ""
-    for _ in range(max_steps):
-        allowed = allowed_tokens(generated_text, is_number_prefix, id_to_text)
+    def generate_number(self, prompt: str, max_steps: int = 20) -> float:
+        ids = self.model.encode(prompt).tolist()[0]
+        generated_text = ""
+        for _ in range(max_steps):
+            allowed = allowed_tokens(
+                generated_text,
+                is_number_prefix,
+                self.id_to_text,
+            )
+            if is_complete_number(generated_text):
+                allowed.append(self.newline_id)
+            if len(allowed) == 0:
+                break
+            logits = self.model.get_logits_from_input_ids(ids)
+            chosen = pick_best_allowed(logits, allowed)
+            if chosen == self.newline_id:
+                return float(generated_text)
+            ids.append(chosen)
+            generated_text += self.id_to_text[chosen]
         if is_complete_number(generated_text):
-            allowed.append(newline_id)
-        if len(allowed) == 0:
-            break
-        logits = model.get_logits_from_input_ids(ids)
-        chosen = pick_best_allowed(logits, allowed)
-        if chosen == newline_id:
             return float(generated_text)
-        ids.append(chosen)
-        generated_text = generated_text + id_to_text[chosen]
-    if is_complete_number(generated_text):
-        return float(generated_text)
-    raise DecodingError(f"Could not generate a number: {generated_text!r}")
+        raise DecodingError(f"Could not generate a number: {generated_text!r}")
 
+    def generate_string(self, prompt: str, max_steps: int = 50) -> str:
+        ids = self.model.encode(prompt).tolist()[0]
+        value_ids: list[int] = []
+        for _ in range(max_steps):
+            logits = self.model.get_logits_from_input_ids(ids)
+            chosen = pick_best_allowed(logits, self.all_tokens)
+            ids.append(chosen)
+            if '"' in self.id_to_text[chosen]:
+                return self.model.decode(value_ids).strip()
+            value_ids.append(chosen)
+        raise DecodingError("String did not end within max_steps")
 
-def string_tokens(id_to_text: dict[int, str]) -> list[int]:
-    return list(id_to_text.keys())
+    def generate_boolean(self, prompt: str, max_steps: int = 10) -> bool:
+        ids = self.model.encode(prompt).tolist()[0]
+        generated_text = ""
+        for _ in range(max_steps):
+            allowed = allowed_tokens(
+                generated_text,
+                is_boolean_prefix,
+                self.id_to_text)
+            logits = self.model.get_logits_from_input_ids(ids)
+            chosen = pick_best_allowed(logits, allowed)
+            ids.append(chosen)
+            generated_text += self.id_to_text[chosen].replace("Ġ", "")
+            if generated_text == "true":
+                return True
+            if generated_text == "false":
+                return False
+        raise DecodingError("Boolean did not resolve within max_steps")
 
+    def generate_regex(self, prompt: str, max_steps: int = 60) -> str:
+        ids = self.model.encode(prompt).tolist()[0]
+        value_ids: list[int] = []
+        balance = 0
+        for _ in range(max_steps):
+            allowed = self.inside if balance > 0 else self.outside
+            logits = self.model.get_logits_from_input_ids(ids)
+            chosen = pick_best_allowed(logits, allowed)
+            ids.append(chosen)
+            text = self.id_to_text[chosen]
+            print(repr(text), balance)
+            if '"' in text and balance == 0:
+                return self.model.decode(value_ids).strip()
+            balance += text.count("(") - text.count(")")
+            value_ids.append(chosen)
+        raise DecodingError("Regex did not end within max_steps")
 
-def generate_string(
-    model: Small_LLM_Model,
-    id_to_text: dict[int, str],
-    prompt: str,
-    max_steps: int = 50,
-) -> str:
-    ids = model.encode(prompt).tolist()[0]
-    value_ids: list[int] = []
-    allowed = string_tokens(id_to_text)
+    def generate_value(
+        self,
+        prompt: str,
+        name: str,
+        spec: ParameterSpec,
+    ) -> Any:
+        if spec.type == "number" or spec.type == "float":
+            return self.generate_number(prompt)
+        if spec.type == "integer":
+            return int(self.generate_number(prompt))
+        if spec.type == "boolean":
+            return self.generate_boolean(prompt)
+        if spec.type == "string" and name == "regex":
+            return self.generate_regex(prompt + '"')
+        if spec.type == "string":
+            return self.generate_string(prompt + '"')
+        if spec.type == "object" and spec.properties is not None:
+            return self.generate_object(prompt, spec.properties)
+        raise DecodingError(f"Unsupported parameter type: {spec.type}")
 
-    for _ in range(max_steps):
-        logits = model.get_logits_from_input_ids(ids)
-        chosen = pick_best_allowed(logits, allowed)
-        ids.append(chosen)
+    def generate_object(
+        self,
+        prompt: str,
+        properties: dict[str, ParameterSpec],
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for name in properties:
+            prompt = prompt + name + " = "
+            value = self.generate_value(prompt, name, properties[name])
+            result[name] = value
+            prompt = prompt + str(value) + "\n"
+        return result
 
-        if '"' in id_to_text[chosen]:
-            return model.decode(value_ids).strip()
-
-        value_ids.append(chosen)
-
-    raise DecodingError("String did not end within max_steps")
-
-
-def generate_boolean(
-    model: Small_LLM_Model,
-    id_to_text: dict[int, str],
-    prompt: str,
-    max_steps: int = 10,
-) -> bool:
-    ids = model.encode(prompt).tolist()[0]
-    generated_text = ""
-
-    for _ in range(max_steps):
-        allowed = []
-        for token_id, text in id_to_text.items():
-            clean = text.replace("Ġ", "")
-            if clean and any(
-                choice.startswith(generated_text + clean)
-                for choice in BOOLEAN_CHOICES
-            ):
-                allowed.append(token_id)
-        logits = model.get_logits_from_input_ids(ids)
-        chosen = pick_best_allowed(logits, allowed)
-        ids.append(chosen)
-        generated_text += id_to_text[chosen].replace("Ġ", "")
-
-        if generated_text == "true":
-            return True
-        if generated_text == "false":
-            return False
-
-    raise DecodingError("Boolean did not resolve within max_steps")
-
-
-def generate_arguments(
-    model: Small_LLM_Model,
-    id_to_text: dict[int, str],
-    prompt: str,
-    function: FunctionDefinition,
-    newline_id: int,
-) -> dict[str, float | str | bool]:
-    """Generate a value for each parameter of the chosen function.
-
-    Raises:
-        DecodingError: if a value cannot be generated.
-    """
-    values: dict[str, float | str | bool | int] = {}
-    prompt = prompt + function.name + "\n"
-    for param_name in function.parameters:
-        param_type = function.parameters[param_name].type
-        prompt = prompt + param_name + " = "
-        value: float | str | bool | int
-        if param_type == "number" or param_type == "float":
-            value = generate_number(model, id_to_text, prompt, newline_id)
-        elif param_type == "integer":
-            value = int(generate_number(model, id_to_text, prompt, newline_id))
-        elif param_type == "string":
-            value = generate_string(model, id_to_text, prompt + '"')
-        elif param_type == "boolean":
-            value = generate_boolean(model, id_to_text, prompt)
-        else:
-            raise DecodingError(f"Unsupported parameter type: {param_type}")
-        values[param_name] = value
-        prompt = prompt + str(value) + "\n"
-    return values
+    def generate_arguments(
+        self,
+        prompt: str,
+        function: FunctionDefinition,
+    ) -> dict[str, Any]:
+        """Generate arguments for a function definition."""
+        prompt = prompt + function.name + "\n"
+        return self.generate_object(prompt, function.parameters)

@@ -6,17 +6,18 @@ import time
 import re
 import json
 from pathlib import Path
+from pydantic import ValidationError
 
 from llm_sdk import Small_LLM_Model
 
 from src.loader import InputError, load_functions, load_prompts
 from src.decoder import (
+    Generator,
     DecodingError,
-    generate_arguments,
-    generate_function_name,
+    generate_function_name
 )
 from src.prompt import build_function_prompt
-from src.vocabulary import load_id_to_text, find_token_id
+from src.vocabulary import load_id_to_text
 from src.models import FunctionDefinition, FunctionCall
 
 
@@ -59,9 +60,8 @@ def save_results(results: list[FunctionCall], path: str) -> None:
 
 
 def main() -> int:
-    """Run the program and return the exit code."""
     args = parse_arguments()
-    results: list[FunctionCall] = []
+
     try:
         functions = load_functions(args.functions_definition)
         prompts = load_prompts(args.input)
@@ -69,45 +69,53 @@ def main() -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
-    print("Loading the model...")
     model = Small_LLM_Model()
     id_to_text = load_id_to_text(model)
-    newline_id = find_token_id(id_to_text, "Ċ")
-
-    names = []
-    for function in functions:
-        names.append(function.name)
+    generator = Generator(model, id_to_text)
+    names = [function.name for function in functions]
+    results: list[FunctionCall] = []
 
     start = time.perf_counter()
     for item in prompts:
+        prompt_start = time.perf_counter()
         prompt = build_function_prompt(functions, item.prompt)
         try:
             name = generate_function_name(model, id_to_text, prompt, names)
             function = find_function(functions, name)
-            values = generate_arguments(
-                model, id_to_text, prompt, function, newline_id
-            )
-            if "regex" in values:
-                try:
-                    re.compile(str(values["regex"]))
-                except re.error as error:
-                    print(
-                        f"Error for {item.prompt!r}: invalid regex {values['regex']!r} ({error})",
-                        file=sys.stderr,
-                    )
+            values = generator.generate_arguments(prompt, function)
+        except DecodingError as error:
+            print(f"Error for {item.prompt!r}: {error}", file=sys.stderr)
+            continue
+        if "regex" in values:
+            try:
+                re.compile(str(values["regex"]))
+            except re.error as error:
+                print(
+                    f"Warning for {item.prompt!r}: invalid regex ({error})",
+                    file=sys.stderr,
+                )
+        try:
             results.append(
                 FunctionCall(prompt=item.prompt, name=name, parameters=values)
             )
-            print(f"{item.prompt} -> {name} {values}")
-        except DecodingError as error:
-            print(f"Error for {item.prompt!r}: {error}", file=sys.stderr)
-    elapsed = time.perf_counter() - start
-    print(f"Processed {len(prompts)} prompts in {elapsed:.1f} s")
+        except ValidationError as error:
+            print(f"Error for {item.prompt!r}: invalid output ({error})",
+                  file=sys.stderr)
+            continue
+        elapsed = time.perf_counter() - prompt_start
+        print(f"{item.prompt} -> {name} {values} ({elapsed:.1f} s)")
+
+    total = time.perf_counter() - start
+    minutes = int(total // 60)
+    seconds = total % 60
+    print(f"Processed {len(prompts)} prompts in {minutes} min {seconds:.1f} s")
+
     try:
         save_results(results, args.output)
     except OSError as error:
         print(f"Error writing output: {error}", file=sys.stderr)
         return 1
+
     return 0
 
 

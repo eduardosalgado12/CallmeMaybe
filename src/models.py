@@ -1,12 +1,14 @@
 """Pydantic models for the input and output files."""
 
 from pydantic import BaseModel, ConfigDict
+from typing import Any
 
 
 class ParameterSpec(BaseModel):
     """Type information for one parameter or return value."""
 
     type: str
+    properties: dict[str, "ParameterSpec"] | None = None
 
 
 class FunctionDefinition(BaseModel):
@@ -31,4 +33,4 @@ class FunctionCall(BaseModel):
 
     prompt: str
     name: str
-    parameters: dict[str, float | str | bool | int]
+    parameters: dict[str, Any]

@@ -10,7 +10,7 @@ def build_function_prompt(
     prompt = "Available functions:\n"
     for function in functions:
         prompt = prompt + function.name + ": " + function.description + "\n"
-    prompt = prompt + "\n"
-    prompt = prompt + "Request: " + request + "\n"
-    prompt = prompt + "Function name:\n"
+    prompt += "\n"
+    prompt += "Request: " + request + "\n"
+    prompt += "Function name:\n"
     return prompt
